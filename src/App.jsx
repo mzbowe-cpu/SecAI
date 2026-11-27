@@ -1,4 +1,4 @@
-import { useState, useMemo, useCallback } from "react";
+import { useState, useMemo, useCallback, useEffect } from "react";
 
 // ─── THEME ─────────────────────────────────────────────────────────────────
 const LIGHT = {
@@ -1088,40 +1088,6 @@ function ScoreRing({ pct, t }) {
     </div>
   );
 }
-
-// ─── DOMAIN PROGRESS BAR ────────────────────────────────────────────────────
-function DomainBar({ domain, di, correct, checked, t }) {
-  const total = domain.count;
-  const pct = checked > 0 ? Math.round(correct / total * 100) : 0;
-  const wrong = checked - correct;
-  const unanswered = total - checked;
-  const dc = LIGHT.d[di]; // use constant domain color for dot
-  const barColor = pct >= 70 ? t.gn : pct >= 50 ? "#986f0b" : ["#8764b8", "#0078d4", "#00b7c3", "#107c10"][di];
-
-  return (
-    <div style={{ background: t.surf, border: `1px solid ${t.br}`, borderRadius: 9, padding: "18px 22px" }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 11 }}>
-        <div>
-          <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 3 }}>
-            <div style={{ width: 8, height: 8, borderRadius: "50%", background: `var(--d${di}, ${dc})`, flexShrink: 0 }} />
-            <div style={{ fontSize: 13, fontWeight: 600, color: t.tx }}>Domain {di + 1}: {domain.name}</div>
-          </div>
-          <div style={{ fontSize: 11, color: t.t2, paddingLeft: 15 }}>{total} questions · {domain.pct}% exam weight</div>
-        </div>
-        <div style={{ fontSize: 19, fontWeight: 700, color: barColor }}>{pct}%</div>
-      </div>
-      <div style={{ height: 7, background: t.s3, borderRadius: 3, overflow: "hidden" }}>
-        <div style={{ height: "100%", width: `${pct}%`, background: barColor, borderRadius: 3, transition: "width 1s ease" }} />
-      </div>
-      <div style={{ display: "flex", gap: 16, marginTop: 9 }}>
-        <span style={{ fontSize: 11.5, color: t.t2 }}><strong style={{ color: t.gn }}>{correct}</strong> correct</span>
-        <span style={{ fontSize: 11.5, color: t.t2 }}><strong style={{ color: t.rd }}>{wrong}</strong> incorrect</span>
-        <span style={{ fontSize: 11.5, color: t.t2 }}><strong style={{ color: t.t3 }}>{unanswered}</strong> unanswered</span>
-      </div>
-    </div>
-  );
-}
-
 // ─── OPTION ROW ─────────────────────────────────────────────────────────────
 function OptionRow({ idx, text, selected, checked, correct, isRight, onClick, t }) {
   const isSelected = selected === idx;
@@ -1186,178 +1152,420 @@ function Btn({ children, onClick, variant = "primary", disabled = false, style =
     check: { background: "var(--s3, #edebe9)", color: "#0078d4", border: "1px solid #e1dfdd" },
     green: { background: "#107c10", color: "#fff" },
   };
-  return <button onClick={disabled ? undefined : onClick} style={{ ...base, ...vars[variant] }}>{children}</button>;
+  return <button onClick={disabled ? undefined : onClick} style={{ ...base, ...vars[variant], ...style }}>{children}</button>;
+}
+
+const PRINT_CSS = `@media print { .no-print { display: none !important; } .print-report { display: block !important; } body, html, #root > div { background: #fff !important; min-height: 0 !important; } @page { margin: 14mm; } }`;
+
+// ─── EXAM LOGIC ─────────────────────────────────────────────────────────────
+const CERT = { count: 60, minutes: 60 };
+const PASS = 70;
+const shuffle = (a) => { const b = [...a]; for (let i = b.length - 1; i > 0; i--) { const j = Math.floor(Math.random() * (i + 1)); [b[i], b[j]] = [b[j], b[i]]; } return b; };
+const prep = (x) => { const idx = shuffle([0, 1, 2, 3]); return { d: x.d, q: x.q, o: idx.map(i => x.o[i]), a: idx.indexOf(x.a), e: x.e }; };
+const BY_DOMAIN = DOMAINS.map((_, d) => QUESTIONS.filter(x => x.d === d));
+const certAllocation = () => {
+  const raw = DOMAINS.map(d => d.pct / 100 * CERT.count);
+  const base = raw.map(Math.floor);
+  const rem = CERT.count - base.reduce((s, x) => s + x, 0);
+  raw.map((r, i) => [r - base[i], i]).sort((a, b) => b[0] - a[0]).slice(0, rem).forEach(([, i]) => base[i]++);
+  return base;
+};
+const CERT_ALLOC = certAllocation();
+const certDraw = () => shuffle(CERT_ALLOC.flatMap((n, d) => shuffle(BY_DOMAIN[d]).slice(0, n))).map(prep);
+const practiceDraw = (cfg, n) => {
+  const pool = QUESTIONS.filter(x => cfg.domains[x.d]);
+  const pick = shuffle(pool).slice(0, n);
+  if (cfg.order === "domain") pick.sort((a, b) => a.d - b.d);
+  return pick.map(prep);
+};
+const fmt = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+
+// ─── DOMAIN PROGRESS BAR ────────────────────────────────────────────────────
+function DomainBar({ domain, di, total, correct, answered, t }) {
+  const pct = total > 0 ? Math.round(correct / total * 100) : 0;
+  const wrong = answered - correct;
+  const unanswered = total - answered;
+  const barColor = pct >= PASS ? t.gn : pct >= 50 ? "#986f0b" : t.d[di];
+  return (
+    <div style={{ background: t.surf, border: `1px solid ${t.br}`, borderRadius: 9, padding: "18px 22px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "flex-start", marginBottom: 11 }}>
+        <div>
+          <div style={{ display: "flex", alignItems: "center", gap: 7, marginBottom: 3 }}>
+            <div style={{ width: 8, height: 8, borderRadius: "50%", background: t.d[di], flexShrink: 0 }} />
+            <div style={{ fontSize: 13, fontWeight: 600, color: t.tx }}>Domain {di + 1}: {domain.name}</div>
+          </div>
+          <div style={{ fontSize: 11, color: t.t2, paddingLeft: 15 }}>{total} question{total === 1 ? "" : "s"} in this exam · {domain.pct}% exam weight</div>
+        </div>
+        <div style={{ fontSize: 19, fontWeight: 700, color: barColor }}>{pct}%</div>
+      </div>
+      <div style={{ height: 7, background: t.s3, borderRadius: 3, overflow: "hidden" }}>
+        <div style={{ height: "100%", width: `${pct}%`, background: barColor, borderRadius: 3, transition: "width 1s ease" }} />
+      </div>
+      <div style={{ display: "flex", gap: 16, marginTop: 9 }}>
+        <span style={{ fontSize: 11.5, color: t.t2 }}><strong style={{ color: t.gn }}>{correct}</strong> correct</span>
+        <span style={{ fontSize: 11.5, color: t.t2 }}><strong style={{ color: t.rd }}>{wrong}</strong> incorrect</span>
+        <span style={{ fontSize: 11.5, color: t.t2 }}><strong style={{ color: t.t3 }}>{unanswered}</strong> unanswered</span>
+      </div>
+    </div>
+  );
+}
+
+// ─── SMALL CONTROLS ─────────────────────────────────────────────────────────
+function Toggle({ on, onChange, t }) {
+  return (
+    <button onClick={() => onChange(!on)} role="switch" aria-checked={on}
+      style={{ width: 38, height: 20, borderRadius: 10, border: `1px solid ${on ? t.ac : t.br2}`, background: on ? t.ac : "transparent", position: "relative", cursor: "pointer", padding: 0, flexShrink: 0, transition: "all 0.15s" }}>
+      <span style={{ position: "absolute", top: 3, left: on ? 20 : 3, width: 12, height: 12, borderRadius: "50%", background: on ? "#fff" : t.t2, transition: "left 0.15s" }} />
+    </button>
+  );
+}
+function Row({ label, hint, children, t }) {
+  return (
+    <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", gap: 14, padding: "11px 0", borderTop: `1px solid ${t.br}` }}>
+      <div>
+        <div style={{ fontSize: 13, fontWeight: 600, color: t.tx }}>{label}</div>
+        {hint && <div style={{ fontSize: 11.5, color: t.t2, marginTop: 2 }}>{hint}</div>}
+      </div>
+      {children}
+    </div>
+  );
+}
+function Seg({ value, options, onChange, t }) {
+  return (
+    <div style={{ display: "flex", border: `1px solid ${t.br2}`, borderRadius: 6, overflow: "hidden", flexShrink: 0 }}>
+      {options.map(([v, l]) => (
+        <button key={v} onClick={() => onChange(v)}
+          style={{ padding: "5px 12px", fontSize: 12, fontWeight: 600, border: "none", cursor: "pointer", fontFamily: "inherit", background: value === v ? t.ac : "transparent", color: value === v ? "#fff" : t.t2 }}>{l}</button>
+      ))}
+    </div>
+  );
 }
 
 // ─── MAIN APP ────────────────────────────────────────────────────────────────
 export default function App() {
-  const [isDark, setIsDark] = useState(false);
-  const [screen, setScreen] = useState("intro"); // "intro" | "quiz" | "results"
+  const [isDark, setIsDark] = useState(true);
+  const [screen, setScreen] = useState("intro"); // intro | quiz | results
+  const [mode, setMode] = useState("practice");
+  const [cfg, setCfg] = useState({ count: 25, domains: [true, true, true, true], order: "mixed", reveal: true, timed: false, minutes: 30 });
+  const [exam, setExam] = useState([]);
+  const [answers, setAnswers] = useState([]);
+  const [revealed, setRevealed] = useState([]);
+  const [flags, setFlags] = useState([]);
   const [cur, setCur] = useState(0);
-  const [answers, setAnswers] = useState(new Array(QUESTIONS.length).fill(null));
-  const [checked, setChecked] = useState(new Array(QUESTIONS.length).fill(false));
-  const [results, setResults] = useState(new Array(QUESTIONS.length).fill(null));
+  const [totalSec, setTotalSec] = useState(0);
+  const [left, setLeft] = useState(0);
+  const [runId, setRunId] = useState(0);
+  const [elapsed, setElapsed] = useState(0);
+  const [confirm, setConfirm] = useState(false);
+  const [filter, setFilter] = useState("missed");
 
-  const t = isDark ? DARK : LIGHT;
-  const q = QUESTIONS[cur];
-  const domain = DOMAINS[q.d];
-  const domColors = t.d;
+  const baseT = isDark ? DARK : LIGHT;
+  // Certification mode swaps every blue accent for green
+  const t = (screen !== "intro" && mode === "cert")
+    ? { ...baseT, ac: baseT.gn, al: baseT.gb, d: [baseT.d[0], isDark ? "#8bd16a" : "#4c9a2a", baseT.d[2], baseT.d[3]] }
+    : baseT;
+  const pool = useMemo(() => QUESTIONS.filter(x => cfg.domains[x.d]).length, [cfg.domains]);
+  const maxCount = Math.min(100, pool);
+  const count = Math.min(cfg.count, maxCount);
+  const certMode = mode === "cert";
+  const reveal = !certMode && cfg.reveal;
 
-  const answeredCount = useMemo(() => answers.filter(a => a !== null).length, [answers]);
-  const totalCorrect = useMemo(() => results.filter(r => r === true).length, [results]);
-  const totalWrong = useMemo(() => results.filter(r => r === false).length, [results]);
-  const scorePct = Math.round(totalCorrect / QUESTIONS.length * 100);
-  const passed = scorePct >= 70;
+  const start = (m) => {
+    const ex = m === "cert" ? certDraw() : practiceDraw(cfg, count);
+    const secs = m === "cert" ? CERT.minutes * 60 : cfg.timed ? cfg.minutes * 60 : 0;
+    setMode(m); setExam(ex);
+    setAnswers(new Array(ex.length).fill(null)); setRevealed(new Array(ex.length).fill(false)); setFlags(new Array(ex.length).fill(false));
+    setCur(0); setTotalSec(secs); setLeft(secs); setConfirm(false); setFilter("missed");
+    setRunId(r => r + 1); setScreen("quiz");
+  };
 
-  const select = useCallback((i) => {
-    if (checked[cur]) return;
-    setAnswers(prev => { const n = [...prev]; n[cur] = i; return n; });
-  }, [cur, checked]);
-
-  const checkAnswer = useCallback(() => {
-    if (answers[cur] === null) return;
-    setChecked(prev => { const n = [...prev]; n[cur] = true; return n; });
-    setResults(prev => { const n = [...prev]; n[cur] = answers[cur] === QUESTIONS[cur].a; return n; });
-  }, [cur, answers]);
-
-  const finish = useCallback(() => setScreen("results"), []);
-
-  const restart = useCallback(() => {
-    setAnswers(new Array(QUESTIONS.length).fill(null));
-    setChecked(new Array(QUESTIONS.length).fill(false));
-    setResults(new Array(QUESTIONS.length).fill(null));
-    setCur(0);
-    setScreen("quiz");
+  const finishNow = useCallback((secsLeft) => {
+    setElapsed(secsLeft === undefined ? 0 : secsLeft);
+    setConfirm(false); setScreen("results");
   }, []);
 
-  const reviewAnswers = useCallback(() => { setCur(0); setScreen("quiz"); }, []);
+  useEffect(() => {
+    if (screen !== "quiz" || !totalSec) return;
+    const end = Date.now() + totalSec * 1000;
+    const id = setInterval(() => {
+      const l = Math.max(0, Math.round((end - Date.now()) / 1000));
+      setLeft(l);
+      if (l <= 0) { clearInterval(id); finishNow(0); }
+    }, 500);
+    return () => clearInterval(id);
+  }, [screen, totalSec, runId, finishNow]);
 
-  // Domain stats for results
-  const domainStats = useMemo(() => DOMAINS.map((dom, di) => {
-    const start = DOMAIN_STARTS[di];
-    let correct = 0, chk = 0;
-    for (let i = start; i < start + dom.count; i++) {
-      if (checked[i]) { chk++; if (results[i]) correct++; }
-    }
-    return { correct, checked: chk };
-  }), [checked, results]);
+  useEffect(() => { window.scrollTo(0, 0); }, [screen]);
 
-  // Styles
+  const answeredCount = answers.filter(a => a !== null).length;
+  const flaggedCount = flags.filter(Boolean).length;
+  const isCorrect = (i) => answers[i] !== null && answers[i] === exam[i].a;
+  const totalCorrect = exam.reduce((s, _, i) => s + (isCorrect(i) ? 1 : 0), 0);
+  const total = exam.length;
+  const scorePct = total ? Math.round(totalCorrect / total * 100) : 0;
+  const passed = scorePct >= PASS;
+  const domainStats = DOMAINS.map((_, di) => {
+    let tot = 0, cor = 0, ans = 0;
+    exam.forEach((x, i) => { if (x.d === di) { tot++; if (answers[i] !== null) ans++; if (isCorrect(i)) cor++; } });
+    return { tot, cor, ans };
+  });
+
+  const select = (i) => { if (revealed[cur]) return; setAnswers(p => { const n = [...p]; n[cur] = i; return n; }); };
+  const check = () => { if (answers[cur] === null) return; setRevealed(p => { const n = [...p]; n[cur] = true; return n; }); };
+  const goNext = () => {
+    if (reveal && !revealed[cur]) { setRevealed(p => { const n = [...p]; n[cur] = true; return n; }); return; }
+    setCur(c => Math.min(exam.length - 1, c + 1));
+  };
+  const toggleFlag = () => setFlags(p => { const n = [...p]; n[cur] = !n[cur]; return n; });
+  const toggleDomain = (d) => setCfg(c => {
+    const nd = [...c.domains]; nd[d] = !nd[d];
+    return nd.some(Boolean) ? { ...c, domains: nd } : c;
+  });
+
   const appStyle = { minHeight: "100vh", background: t.bg, color: t.tx, fontFamily: "'Segoe UI Variable','Segoe UI',system-ui,sans-serif", display: "flex", flexDirection: "column" };
   const hdrStyle = { background: t.surf, borderBottom: `1px solid ${t.br}`, height: 48, display: "flex", alignItems: "center", justifyContent: "space-between", padding: "0 20px", position: "sticky", top: 0, zIndex: 100, boxShadow: t.shadow };
+  const pill = { background: t.s3, border: `1px solid ${t.br}`, borderRadius: 20, padding: "3px 12px", fontSize: 11.5, color: t.t2 };
+  const darkBtn = (
+    <button onClick={() => setIsDark(!isDark)} style={{ display: "flex", alignItems: "center", gap: 5, background: t.s3, border: `1px solid ${t.br}`, borderRadius: 20, padding: "5px 12px", fontSize: 12, fontWeight: 600, color: t.t2, cursor: "pointer", fontFamily: "inherit" }}>
+      {isDark ? <SunIcon /> : <MoonIcon />} {isDark ? "Light mode" : "Dark mode"}
+    </button>
+  );
+  const brand = (
+    <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, fontWeight: 700, color: t.ac, textTransform: "uppercase", letterSpacing: "0.07em" }}>
+      <ShieldIcon /> CompTIA SecAI+ Practice Exam
+    </div>
+  );
+  const card = { background: t.surf, border: `1px solid ${t.br}`, borderRadius: 11, padding: "26px 28px", boxShadow: t.shadow };
+  const bigBtn = { width: "100%", marginTop: 18, background: t.ac, color: "#fff", border: "none", padding: "12px 0", borderRadius: 6, fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" };
 
-  // ── INTRO ─────────────────────────────────────────────────────────────────
+  // ── SPLASH ────────────────────────────────────────────────────────────────
   if (screen === "intro") return (
     <div style={appStyle}>
-      <header style={hdrStyle}>
-        <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, fontWeight: 700, color: t.ac, textTransform: "uppercase", letterSpacing: "0.07em" }}>
-          <ShieldIcon /> CompTIA SecAI+ Practice Exam
-        </div>
-        <button onClick={() => setIsDark(!isDark)} style={{ display: "flex", alignItems: "center", gap: 5, background: t.s3, border: `1px solid ${t.br}`, borderRadius: 20, padding: "5px 12px", fontSize: 12, fontWeight: 600, color: t.t2, cursor: "pointer", fontFamily: "inherit" }}>
-          {isDark ? <SunIcon /> : <MoonIcon />} {isDark ? "Light mode" : "Dark mode"}
-        </button>
-      </header>
-      <div style={{ padding: "52px 40px", maxWidth: 660 }}>
+      <header style={hdrStyle}>{brand}{darkBtn}</header>
+      <div style={{ padding: "44px 40px", maxWidth: 1040, width: "100%", boxSizing: "border-box", margin: "0 auto" }}>
         <div style={{ display: "inline-block", background: t.al, border: `1px solid ${t.ac}`, borderRadius: 4, padding: "2px 10px", fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.07em", color: t.ac, marginBottom: 14 }}>
-          1,000-Question Exam
+          {QUESTIONS.length.toLocaleString()}-question pool
         </div>
-        <h1 style={{ fontSize: 28, fontWeight: 700, marginBottom: 8, color: t.tx }}>CompTIA SecAI+</h1>
-        <p style={{ fontSize: 14, color: t.t2, marginBottom: 5, lineHeight: 1.6 }}>Fresh practice questions covering all four certification domains with proportional weighting.</p>
-        <p style={{ fontSize: 13, color: t.t3, marginBottom: 0, lineHeight: 1.6 }}>Select an answer, then click <strong style={{ color: t.tx }}>Check answer</strong> to reveal feedback and explanation.</p>
-        <div style={{ display: "flex", gap: 28, margin: "22px 0" }}>
-          {[["1,000", "Questions"], ["4", "Domains"], ["70%", "Passing score"]].map(([v, l]) => (
-            <div key={l}><div style={{ fontSize: 24, fontWeight: 700, color: t.ac }}>{v}</div><div style={{ fontSize: 11, color: t.t2 }}>{l}</div></div>
-          ))}
-        </div>
-        <div style={{ display: "flex", flexWrap: "wrap", gap: 7, margin: "16px 0 28px" }}>
+        <h1 style={{ fontSize: 28, fontWeight: 700, margin: "0 0 8px", color: t.tx }}>CompTIA SecAI+</h1>
+        <p style={{ fontSize: 14, color: t.t2, margin: "0 0 18px", lineHeight: 1.6 }}>Choose how you want to test yourself. Questions are drawn at random from the full pool and answer options are reshuffled every attempt.</p>
+        <div style={{ display: "flex", flexWrap: "wrap", gap: 7, marginBottom: 26 }}>
           {DOMAINS.map((dom, i) => (
-            <div key={i} style={{ display: "flex", alignItems: "center", gap: 5, background: t.s3, border: `1px solid ${t.br}`, borderRadius: 20, padding: "5px 13px", fontSize: 11.5, color: t.t2 }}>
-              <div style={{ width: 6, height: 6, borderRadius: "50%", background: domColors[i] }} />
-              Domain {i + 1} — {dom.name} ({dom.count} Q)
+            <div key={i} style={{ display: "flex", alignItems: "center", gap: 5, ...pill, padding: "5px 13px" }}>
+              <div style={{ width: 6, height: 6, borderRadius: "50%", background: t.d[i] }} />
+              Domain {i + 1} · {dom.name} · {dom.count} Q
             </div>
           ))}
         </div>
-        <button onClick={() => setScreen("quiz")} style={{ background: t.ac, color: "#fff", border: "none", padding: "11px 26px", borderRadius: 6, fontSize: 14, fontWeight: 700, cursor: "pointer", fontFamily: "inherit" }}>
-          Start Exam →
-        </button>
+
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit,minmax(380px,1fr))", gap: 20, alignItems: "start" }}>
+          {/* Certification */}
+          <div style={card}>
+            <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", color: t.gn }}>Certification mode</div>
+            <h2 style={{ fontSize: 20, margin: "6px 0 6px" }}>Simulate the real exam</h2>
+            <p style={{ fontSize: 13, color: t.t2, lineHeight: 1.6, margin: "0 0 14px" }}>Exam conditions: a fixed question count, a countdown, and no feedback until you submit.</p>
+            <div style={{ display: "flex", gap: 28, margin: "6px 0 14px" }}>
+              {[[CERT.count, "Questions"], [`${CERT.minutes} min`, "Time limit"], [`${PASS}%`, "Study pass mark"]].map(([v, l]) => (
+                <div key={l}><div style={{ fontSize: 22, fontWeight: 700, color: t.gn }}>{v}</div><div style={{ fontSize: 11, color: t.t2 }}>{l}</div></div>
+              ))}
+            </div>
+            <div style={{ fontSize: 12, color: t.t2, lineHeight: 1.7 }}>
+              <div>• Randomly selected, weighted to the exam blueprint: {CERT_ALLOC.map((n, i) => `D${i + 1} ${n}`).join(" · ")}</div>
+              <div>• Timer auto-submits at 0:00</div>
+              <div>• No answer reveal; flag questions and review before you finish</div>
+              <div>• Full review of missed questions unlocked after grading</div>
+              <div>• Download a printable PDF report of every missed question with the correct answer and explanation</div>
+            </div>
+            <button onClick={() => start("cert")} style={{ ...bigBtn, background: t.gn }}>Start Certification Exam →</button>
+          </div>
+
+          {/* Practice */}
+          <div style={card}>
+            <div style={{ fontSize: 10.5, fontWeight: 700, textTransform: "uppercase", letterSpacing: "0.08em", color: t.ac }}>Practice mode</div>
+            <h2 style={{ fontSize: 20, margin: "6px 0 6px" }}>Build your own session</h2>
+            <p style={{ fontSize: 13, color: t.t2, lineHeight: 1.6, margin: "0 0 12px" }}>Pick the length, domains, and how much help you want.</p>
+
+            <div style={{ padding: "6px 0 14px" }}>
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 13, fontWeight: 600, marginBottom: 6 }}>
+                <span>Number of questions</span><span style={{ color: t.ac }}>{count}</span>
+              </div>
+              <input type="range" min={1} max={maxCount} value={count} onChange={e => setCfg({ ...cfg, count: +e.target.value })}
+                style={{ width: "100%", accentColor: t.ac }} />
+              <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: t.t3 }}><span>1</span><span>{maxCount}{maxCount < 100 ? " (all available)" : ""}</span></div>
+            </div>
+
+            <div style={{ padding: "11px 0", borderTop: `1px solid ${t.br}` }}>
+              <div style={{ fontSize: 13, fontWeight: 600, marginBottom: 8 }}>Domains <span style={{ fontWeight: 400, color: t.t2 }}>· {pool} questions available</span></div>
+              {DOMAINS.map((dom, i) => (
+                <label key={i} style={{ display: "flex", alignItems: "center", gap: 8, fontSize: 12.5, color: t.tx, padding: "3px 0", cursor: "pointer" }}>
+                  <input type="checkbox" checked={cfg.domains[i]} onChange={() => toggleDomain(i)} style={{ accentColor: t.ac }} />
+                  <span style={{ width: 7, height: 7, borderRadius: "50%", background: t.d[i] }} />
+                  {dom.name} <span style={{ color: t.t3 }}>({dom.count})</span>
+                </label>
+              ))}
+            </div>
+
+            <Row label="Question order" hint={cfg.order === "mixed" ? "Random mix of selected domains" : "Grouped by domain"} t={t}>
+              <Seg value={cfg.order} onChange={v => setCfg({ ...cfg, order: v })} options={[["mixed", "Mixed"], ["domain", "By domain"]]} t={t} />
+            </Row>
+            <Row label="Reveal answer" hint="Pick an answer, then Check answer to see the explanation. Short on time? Click Next without answering to just reveal the answer and explanation, then click Next again to move on." t={t}>
+              <Toggle on={cfg.reveal} onChange={v => setCfg({ ...cfg, reveal: v })} t={t} />
+            </Row>
+            <Row label="Time limit" hint={cfg.timed ? `${cfg.minutes} minutes` : "No time limit"} t={t}>
+              <Toggle on={cfg.timed} onChange={v => setCfg({ ...cfg, timed: v })} t={t} />
+            </Row>
+            {cfg.timed && (
+              <div style={{ paddingBottom: 6 }}>
+                <input type="range" min={5} max={120} step={5} value={cfg.minutes} onChange={e => setCfg({ ...cfg, minutes: +e.target.value })} style={{ width: "100%", accentColor: t.ac }} />
+                <div style={{ display: "flex", justifyContent: "space-between", fontSize: 11, color: t.t3 }}><span>5 min</span><span>120 min</span></div>
+              </div>
+            )}
+            <button onClick={() => start("practice")} style={bigBtn}>Start Practice ({count} questions) →</button>
+          </div>
+        </div>
       </div>
     </div>
   );
 
   // ── RESULTS ───────────────────────────────────────────────────────────────
-  if (screen === "results") return (
-    <div style={appStyle}>
-      <header style={hdrStyle}>
-        <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, fontWeight: 700, color: t.ac, textTransform: "uppercase", letterSpacing: "0.07em" }}>
-          <ShieldIcon /> CompTIA SecAI+ Practice Exam
-        </div>
-        <button onClick={() => setIsDark(!isDark)} style={{ display: "flex", alignItems: "center", gap: 5, background: t.s3, border: `1px solid ${t.br}`, borderRadius: 20, padding: "5px 12px", fontSize: 12, fontWeight: 600, color: t.t2, cursor: "pointer", fontFamily: "inherit" }}>
-          {isDark ? <SunIcon /> : <MoonIcon />} {isDark ? "Light mode" : "Dark mode"}
-        </button>
-      </header>
-      <div style={{ padding: "36px 40px", maxWidth: 800 }}>
-        <h1 style={{ fontSize: 23, fontWeight: 700, color: t.tx, marginBottom: 4 }}>Exam Complete</h1>
-        <p style={{ color: t.t2, fontSize: 13, marginBottom: 24 }}>Your results across all four domains.</p>
+  if (screen === "results") {
+    const usedSec = totalSec ? totalSec - elapsed : null;
+    const rows = exam.map((x, i) => ({ x, i, ok: isCorrect(i) })).filter(r => filter === "all" || !r.ok);
+    return (
+      <div style={appStyle}>
+        <header className="no-print" style={hdrStyle}>{brand}{darkBtn}</header>
+        <style>{PRINT_CSS}</style>
+        {certMode && (
+          <div className="print-report" style={{ display: "none", color: "#000", background: "#fff", fontFamily: "'Segoe UI',Arial,sans-serif", fontSize: 12, lineHeight: 1.5 }}>
+            <h1 style={{ fontSize: 20, margin: "0 0 4px" }}>CompTIA SecAI+ Certification Exam Report</h1>
+            <div style={{ marginBottom: 10 }}>{new Date().toLocaleString()} · {total} questions{usedSec !== null ? ` · time used ${fmt(usedSec)}` : ""}</div>
+            <div style={{ fontSize: 15, fontWeight: 700, marginBottom: 8 }}>Score: {totalCorrect}/{total} ({scorePct}%) · {passed ? "PASS" : "FAIL"} (study pass mark {PASS}%)</div>
+            <table style={{ borderCollapse: "collapse", width: "100%", marginBottom: 16 }}>
+              <thead><tr>{["Domain", "Correct", "Total", "Percent"].map(h => <th key={h} style={{ textAlign: "left", borderBottom: "2px solid #000", padding: "4px 6px" }}>{h}</th>)}</tr></thead>
+              <tbody>{DOMAINS.map((dom, di) => domainStats[di].tot > 0 && (
+                <tr key={di}><td style={{ padding: "4px 6px", borderBottom: "1px solid #ccc" }}>Domain {di + 1}: {dom.name}</td><td style={{ padding: "4px 6px", borderBottom: "1px solid #ccc" }}>{domainStats[di].cor}</td><td style={{ padding: "4px 6px", borderBottom: "1px solid #ccc" }}>{domainStats[di].tot}</td><td style={{ padding: "4px 6px", borderBottom: "1px solid #ccc" }}>{Math.round(domainStats[di].cor / domainStats[di].tot * 100)}%</td></tr>
+              ))}</tbody>
+            </table>
+            <h2 style={{ fontSize: 15, margin: "0 0 8px" }}>Missed questions ({total - totalCorrect})</h2>
+            {exam.map((x, i) => isCorrect(i) ? null : (
+              <div key={i} style={{ breakInside: "avoid", pageBreakInside: "avoid", border: "1px solid #999", borderRadius: 4, padding: "8px 10px", marginBottom: 10 }}>
+                <div style={{ fontSize: 10, textTransform: "uppercase", color: "#555" }}>Question {i + 1} · Domain {x.d + 1}: {DOMAINS[x.d].name}</div>
+                <div style={{ fontWeight: 600, margin: "3px 0 6px" }}>{x.q}</div>
+                {x.o.map((opt, k) => (
+                  <div key={k} style={{ paddingLeft: 6, fontWeight: k === x.a ? 700 : 400 }}>
+                    {LETTERS[k]}. {opt}{k === x.a ? "  ✓ CORRECT" : ""}{k === answers[i] ? "  ✗ YOUR ANSWER" : ""}
+                  </div>
+                ))}
+                {answers[i] === null && <div style={{ paddingLeft: 6, fontStyle: "italic" }}>Not answered</div>}
+                <div style={{ marginTop: 6 }}><strong>Explanation:</strong> {x.e}</div>
+              </div>
+            ))}
+            {total - totalCorrect === 0 && <div>No missed questions. Perfect score!</div>}
+          </div>
+        )}
+        <div className="no-print" style={{ padding: "36px 40px", maxWidth: 860, width: "100%", boxSizing: "border-box", margin: "0 auto" }}>
+          <h1 style={{ fontSize: 23, fontWeight: 700, margin: "0 0 4px" }}>{certMode ? "Certification Exam Complete" : "Practice Session Complete"}</h1>
+          <p style={{ color: t.t2, fontSize: 13, margin: "0 0 24px" }}>
+            {total} questions{usedSec !== null ? ` · time used ${fmt(usedSec)}` : ""} · {PASS}% study pass mark (CompTIA uses scaled scoring, so treat this as a guide).
+          </p>
+          <div style={{ background: t.surf, border: `1px solid ${t.br}`, borderRadius: 11, padding: "30px 34px", display: "flex", alignItems: "center", gap: 40, marginBottom: 24, flexWrap: "wrap" }}>
+            <ScoreRing pct={scorePct} t={t} />
+            <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px 32px", flex: 1 }}>
+              {[[totalCorrect, "Correct", t.gn], [answeredCount - totalCorrect, "Incorrect", t.rd], [total - answeredCount, "Unanswered", t.t2], [passed ? "PASS" : "FAIL", "Result", passed ? t.gn : t.rd]].map(([v, l, c]) => (
+                <div key={l}><div style={{ fontSize: 22, fontWeight: 700, color: c }}>{v}</div><div style={{ fontSize: 11.5, color: t.t2, marginTop: 2 }}>{l}</div></div>
+              ))}
+            </div>
+          </div>
+          <div style={{ display: "flex", flexDirection: "column", gap: 11, marginBottom: 28 }}>
+            {DOMAINS.map((dom, di) => domainStats[di].tot > 0 && (
+              <DomainBar key={di} domain={dom} di={di} total={domainStats[di].tot} correct={domainStats[di].cor} answered={domainStats[di].ans} t={t} />
+            ))}
+          </div>
 
-        <div style={{ background: t.surf, border: `1px solid ${t.br}`, borderRadius: 11, padding: "30px 34px", display: "flex", alignItems: "center", gap: 40, marginBottom: 24, flexWrap: "wrap" }}>
-          <ScoreRing pct={scorePct} t={t} />
-          <div style={{ display: "grid", gridTemplateColumns: "1fr 1fr", gap: "16px 32px", flex: 1 }}>
-            {[[totalCorrect, "Correct", t.gn], [totalWrong, "Incorrect", t.rd], [QUESTIONS.length - answeredCount, "Unanswered", t.t2], [passed ? "PASS" : "FAIL", "Result", passed ? t.gn : t.rd]].map(([v, l, c]) => (
-              <div key={l}>
-                <div style={{ fontSize: 22, fontWeight: 700, color: c }}>{v}</div>
-                <div style={{ fontSize: 11.5, color: t.t2, marginTop: 2 }}>{l}</div>
+          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 12, flexWrap: "wrap", gap: 10 }}>
+            <h2 style={{ fontSize: 17, margin: 0 }}>Review questions</h2>
+            <Seg value={filter} onChange={setFilter} t={t} options={[["missed", `Missed (${total - totalCorrect})`], ["all", `All (${total})`]]} />
+          </div>
+          {rows.length === 0 && <div style={{ ...card, color: t.gt, background: t.gb, border: `1px solid ${t.gn}` }}>Nothing missed. Perfect score!</div>}
+          <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+            {rows.map(({ x, i, ok }) => (
+              <div key={i} style={{ background: t.surf, border: `1px solid ${t.br}`, borderRadius: 10, padding: "20px 22px" }}>
+                <div style={{ display: "flex", justifyContent: "space-between", gap: 10, marginBottom: 8, flexWrap: "wrap" }}>
+                  <span style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: "0.08em", color: t.t3, fontWeight: 600 }}>
+                    Question {i + 1} · Domain {x.d + 1}{flags[i] ? " · ⚑ flagged" : ""}
+                  </span>
+                  <span style={{ fontSize: 11, fontWeight: 700, color: ok ? t.gn : t.rd }}>{ok ? "CORRECT" : answers[i] === null ? "UNANSWERED" : "INCORRECT"}</span>
+                </div>
+                <div style={{ fontSize: 14.5, fontWeight: 500, lineHeight: 1.6, marginBottom: 14 }}>{x.q}</div>
+                <div style={{ display: "flex", flexDirection: "column", gap: 7 }}>
+                  {x.o.map((opt, k) => (
+                    <OptionRow key={k} idx={k} text={opt} selected={answers[i]} checked correct={x.a} isRight={ok} t={t} />
+                  ))}
+                </div>
+                <div style={{ marginTop: 12, padding: "12px 14px", borderLeft: `3px solid ${t.ac}`, background: t.al, fontSize: 12.5, lineHeight: 1.6, color: t.tx }}>
+                  <strong>Explanation.</strong> {x.e}
+                </div>
               </div>
             ))}
           </div>
-        </div>
 
-        <div style={{ display: "flex", flexDirection: "column", gap: 11, marginBottom: 24 }}>
-          {DOMAINS.map((dom, di) => (
-            <DomainBar key={di} domain={dom} di={di} correct={domainStats[di].correct} checked={domainStats[di].checked} t={t} />
-          ))}
-        </div>
-
-        <div style={{ display: "flex", gap: 10 }}>
-          <Btn onClick={reviewAnswers} variant="primary">Review Answers</Btn>
-          <Btn onClick={restart} variant="secondary" style={{ borderColor: t.br, color: t.t2 }}>Restart Exam</Btn>
+          <div style={{ display: "flex", gap: 10, marginTop: 26, flexWrap: "wrap" }}>
+            {certMode && <Btn onClick={() => window.print()} variant="primary" style={{ background: t.ac }}>⬇ Download PDF report</Btn>}
+            <Btn onClick={() => start(mode)} variant="primary" style={{ background: t.ac }}>New {certMode ? "certification exam" : "practice session"}</Btn>
+            <Btn onClick={() => setScreen("intro")} variant="secondary" style={{ borderColor: t.br, color: t.t2 }}>Back to start</Btn>
+          </div>
         </div>
       </div>
-    </div>
-  );
+    );
+  }
 
   // ── QUIZ ──────────────────────────────────────────────────────────────────
-  const isChecked = checked[cur];
-  const isAnswered = answers[cur] !== null;
-  const isLast = cur === 99;
-  const feedbackOk = results[cur] === true;
-  const dColor = domColors[q.d];
+  const q = exam[cur];
+  const isChecked = revealed[cur];
+  const isLast = cur === exam.length - 1;
+  const dColor = t.d[q.d];
+  const warn = totalSec && left <= 300;
+  const presentDomains = DOMAINS.map((_, di) => exam.findIndex(x => x.d === di));
 
   return (
     <div style={appStyle}>
-      {/* Header */}
       <header style={hdrStyle}>
-        <div style={{ display: "flex", alignItems: "center", gap: 7, fontSize: 12, fontWeight: 700, color: t.ac, textTransform: "uppercase", letterSpacing: "0.07em" }}>
-          <ShieldIcon /> CompTIA SecAI+ Practice Exam
-        </div>
+        {brand}
         <div style={{ display: "flex", alignItems: "center", gap: 9 }}>
-          <div style={{ background: t.s3, border: `1px solid ${t.br}`, borderRadius: 20, padding: "3px 12px", fontSize: 11.5, color: t.t2 }}>
-            <strong style={{ color: t.ac }}>{answeredCount}</strong> / {QUESTIONS.length} answered
-          </div>
-          <button onClick={() => setIsDark(!isDark)} style={{ display: "flex", alignItems: "center", gap: 5, background: t.s3, border: `1px solid ${t.br}`, borderRadius: 20, padding: "5px 12px", fontSize: 12, fontWeight: 600, color: t.t2, cursor: "pointer", fontFamily: "inherit" }}>
-            {isDark ? <SunIcon /> : <MoonIcon />} {isDark ? "Light mode" : "Dark mode"}
-          </button>
+          <div style={pill}>{certMode ? "Certification" : "Practice"}</div>
+          {totalSec > 0 && (
+            <div style={{ ...pill, fontWeight: 700, color: warn ? t.rd : t.tx, borderColor: warn ? t.rd : t.br, fontVariantNumeric: "tabular-nums" }}>⏱ {fmt(left)}</div>
+          )}
+          <div style={pill}><strong style={{ color: t.ac }}>{answeredCount}</strong> / {total} answered</div>
+          <Btn onClick={() => setConfirm(true)} variant="green" style={{ padding: "5px 14px" }}>Finish</Btn>
+          {darkBtn}
         </div>
       </header>
 
+      {confirm && (
+        <div style={{ position: "fixed", inset: 0, background: "rgba(0,0,0,0.45)", zIndex: 200, display: "flex", alignItems: "center", justifyContent: "center" }}>
+          <div style={{ background: t.surf, border: `1px solid ${t.br}`, borderRadius: 10, padding: "24px 26px", maxWidth: 380, boxShadow: "0 8px 30px rgba(0,0,0,0.3)" }}>
+            <div style={{ fontSize: 16, fontWeight: 700, marginBottom: 8 }}>Submit your exam?</div>
+            <div style={{ fontSize: 13, color: t.t2, lineHeight: 1.6, marginBottom: 18 }}>
+              You have answered {answeredCount} of {total} questions.
+              {total - answeredCount > 0 && <> <strong style={{ color: t.rd }}>{total - answeredCount} unanswered</strong> will count as incorrect.</>}
+              {flaggedCount > 0 && <> {flaggedCount} flagged for review.</>}
+            </div>
+            <div style={{ display: "flex", gap: 10, justifyContent: "flex-end" }}>
+              <Btn onClick={() => setConfirm(false)} variant="secondary" style={{ borderColor: t.br, color: t.t2 }}>Keep working</Btn>
+              <Btn onClick={() => finishNow(left)} variant="green">Submit</Btn>
+            </div>
+          </div>
+        </div>
+      )}
+
       <div style={{ display: "flex", flex: 1 }}>
-        {/* Sidebar */}
         <aside style={{ width: 244, background: t.s2, borderRight: `1px solid ${t.br}`, padding: "18px 0", flexShrink: 0, overflowY: "auto", height: "calc(100vh - 48px)", position: "sticky", top: 48 }}>
           <div style={{ marginBottom: 14 }}>
             <div style={{ fontSize: 9.5, textTransform: "uppercase", letterSpacing: "0.1em", color: t.t3, fontWeight: 600, padding: "0 14px", marginBottom: 6 }}>Domains</div>
-            {DOMAINS.map((dom, di) => (
-              <div key={di} onClick={() => setCur(DOMAIN_STARTS[di])}
-                style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 14px", fontSize: 12.5, color: q.d === di ? t.ac : t.t2, background: q.d === di ? t.al : "transparent", borderLeft: `2px solid ${q.d === di ? t.ac : "transparent"}`, cursor: "pointer", transition: "all 0.12s" }}>
-                <div style={{ width: 7, height: 7, borderRadius: "50%", background: domColors[di], flexShrink: 0 }} />
+            {DOMAINS.map((dom, di) => presentDomains[di] >= 0 && (
+              <div key={di} onClick={() => setCur(presentDomains[di])}
+                style={{ display: "flex", alignItems: "center", gap: 8, padding: "7px 14px", fontSize: 12.5, color: q.d === di ? t.ac : t.t2, background: q.d === di ? t.al : "transparent", borderLeft: `2px solid ${q.d === di ? t.ac : "transparent"}`, cursor: "pointer" }}>
+                <div style={{ width: 7, height: 7, borderRadius: "50%", background: t.d[di], flexShrink: 0 }} />
                 {dom.name}
               </div>
             ))}
@@ -1365,81 +1573,63 @@ export default function App() {
           <div style={{ height: 1, background: t.br, margin: "0 0 14px" }} />
           <div style={{ fontSize: 9.5, textTransform: "uppercase", letterSpacing: "0.1em", color: t.t3, fontWeight: 600, padding: "0 14px", marginBottom: 9 }}>Questions</div>
           <div style={{ display: "grid", gridTemplateColumns: "repeat(8,1fr)", gap: 3, padding: "0 12px" }}>
-            {QUESTIONS.map((_, i) => {
+            {exam.map((x, i) => {
               let bg = t.s3, bc = t.br, fc = t.t3;
+              if (reveal && revealed[i] && answers[i] === null) { bg = t.al; bc = t.ac; fc = t.ac; }
+              else if (reveal && revealed[i]) { const ok = isCorrect(i); bg = ok ? t.gb : t.rb; bc = ok ? t.gn : t.rd; fc = ok ? t.gn : t.rd; }
+              else if (answers[i] !== null) { bc = t.ac; fc = t.ac; }
+              if (flags[i]) bc = "#d29200";
               if (i === cur) { bg = t.al; bc = t.ac; fc = t.ac; }
-              else if (checked[i]) {
-                if (results[i]) { bg = t.gb; bc = t.gn; fc = t.gn; }
-                else { bg = t.rb; bc = t.rd; fc = t.rd; }
-              } else if (answers[i] !== null) { bc = t.ac; }
               return (
                 <div key={i} onClick={() => setCur(i)}
-                  style={{ width: 25, height: 25, borderRadius: 4, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 9, fontWeight: 700, cursor: "pointer", border: `1px solid ${bc}`, background: bg, color: fc, transition: "all 0.1s" }}>
+                  style={{ width: 25, height: 25, borderRadius: 4, display: "flex", alignItems: "center", justifyContent: "center", fontSize: 9, fontWeight: 700, cursor: "pointer", border: `1px solid ${bc}`, background: bg, color: fc }}>
                   {i + 1}
                 </div>
               );
             })}
           </div>
+          <div style={{ fontSize: 10.5, color: t.t3, padding: "12px 14px 0", lineHeight: 1.6 }}>
+            <span style={{ color: t.ac }}>■</span> answered &nbsp; <span style={{ color: "#d29200" }}>■</span> flagged
+          </div>
         </aside>
 
-        {/* Main content */}
         <main style={{ flex: 1, padding: "30px 40px", maxWidth: 820 }}>
-          {/* Domain tag */}
           <div style={{ display: "inline-flex", alignItems: "center", gap: 5, background: `${dColor}22`, border: `1px solid ${dColor}55`, borderRadius: 20, padding: "3px 12px", fontSize: 10.5, fontWeight: 600, textTransform: "uppercase", letterSpacing: "0.05em", color: dColor, marginBottom: 16 }}>
             <div style={{ width: 5, height: 5, borderRadius: "50%", background: dColor }} />
-            Domain {q.d + 1}: {domain.name}
+            Domain {q.d + 1}: {DOMAINS[q.d].name}
           </div>
-
-          {/* Question card */}
           <div style={{ background: t.surf, border: `1px solid ${t.br}`, borderRadius: 10, padding: "26px 28px", marginBottom: 16 }}>
-            <div style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: "0.08em", color: t.t3, fontWeight: 600, marginBottom: 8 }}>
-              Question {cur + 1} of {QUESTIONS.length}
+            <div style={{ display: "flex", justifyContent: "space-between", marginBottom: 8 }}>
+              <span style={{ fontSize: 10.5, textTransform: "uppercase", letterSpacing: "0.08em", color: t.t3, fontWeight: 600 }}>Question {cur + 1} of {total}</span>
+              <button onClick={toggleFlag} style={{ background: "transparent", border: "none", cursor: "pointer", fontFamily: "inherit", fontSize: 12, fontWeight: 600, color: flags[cur] ? "#d29200" : t.t2 }}>
+                {flags[cur] ? "⚑ Flagged" : "⚐ Flag for review"}
+              </button>
             </div>
-            <div style={{ fontSize: 15, fontWeight: 500, lineHeight: 1.65, color: t.tx, marginBottom: 20 }}>{q.q}</div>
+            <div style={{ fontSize: 15, fontWeight: 500, lineHeight: 1.65, marginBottom: 20 }}>{q.q}</div>
             <div style={{ display: "flex", flexDirection: "column", gap: 8 }}>
               {q.o.map((opt, i) => (
-                <OptionRow
-                  key={i} idx={i} text={opt}
-                  selected={answers[cur]} checked={isChecked}
-                  correct={q.a} isRight={results[cur]}
-                  onClick={() => select(i)} t={t}
-                />
+                <OptionRow key={i} idx={i} text={opt} selected={answers[cur]} checked={isChecked} correct={q.a} isRight={answers[cur] === q.a} onClick={() => select(i)} t={t} />
               ))}
             </div>
-            {isChecked && (
-              <div style={{ marginTop: 14, padding: "13px 15px", borderLeft: `3px solid ${feedbackOk ? t.gn : t.rd}`, background: feedbackOk ? t.gb : t.rb, color: feedbackOk ? t.gt : t.rt, fontSize: 12.5, lineHeight: 1.6 }}>
-                <strong>{feedbackOk ? "✓ Correct!" : "✗ Incorrect."}</strong>{" "}{q.e}
+            {isChecked && answers[cur] === null && (
+              <div style={{ marginTop: 14, padding: "13px 15px", borderLeft: `3px solid ${t.ac}`, background: t.al, color: t.tx, fontSize: 12.5, lineHeight: 1.6 }}>
+                <strong>Answer revealed (not answered).</strong> {q.e}
+              </div>
+            )}
+            {isChecked && answers[cur] !== null && (
+              <div style={{ marginTop: 14, padding: "13px 15px", borderLeft: `3px solid ${isCorrect(cur) ? t.gn : t.rd}`, background: isCorrect(cur) ? t.gb : t.rb, color: isCorrect(cur) ? t.gt : t.rt, fontSize: 12.5, lineHeight: 1.6 }}>
+                <strong>{isCorrect(cur) ? "✓ Correct!" : "✗ Incorrect."}</strong> {q.e}
               </div>
             )}
           </div>
-
-          {/* Action bar */}
           <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
             <div style={{ display: "flex", gap: 8 }}>
-              <button onClick={() => setCur(Math.max(0, cur - 1))} disabled={cur === 0}
-                style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "8px 16px", borderRadius: 6, fontSize: 12.5, fontWeight: 600, cursor: cur === 0 ? "not-allowed" : "pointer", background: "transparent", color: t.t2, border: `1px solid ${t.br}`, opacity: cur === 0 ? 0.38 : 1, fontFamily: "inherit" }}>
-                ← Previous
-              </button>
-              {!isLast && (
-                <button onClick={() => setCur(Math.min(99, cur + 1))}
-                  style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "8px 16px", borderRadius: 6, fontSize: 12.5, fontWeight: 600, cursor: "pointer", background: "transparent", color: t.t2, border: `1px solid ${t.br}`, fontFamily: "inherit" }}>
-                  Next →
-                </button>
-              )}
+              <Btn onClick={() => setCur(Math.max(0, cur - 1))} disabled={cur === 0} variant="secondary" style={{ borderColor: t.br, color: t.t2 }}>← Previous</Btn>
+              {(!isLast || (reveal && !isChecked)) && <Btn onClick={goNext} variant="secondary" style={{ borderColor: t.br, color: t.t2 }}>{reveal && !isChecked ? "Reveal / Next →" : "Next →"}</Btn>}
             </div>
             <div style={{ display: "flex", gap: 8 }}>
-              {!isChecked && (
-                <button onClick={checkAnswer} disabled={!isAnswered}
-                  style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "8px 16px", borderRadius: 6, fontSize: 12.5, fontWeight: 600, cursor: !isAnswered ? "not-allowed" : "pointer", background: t.s3, color: t.ac, border: `1px solid ${t.br}`, opacity: !isAnswered ? 0.38 : 1, fontFamily: "inherit" }}>
-                  Check answer
-                </button>
-              )}
-              {isLast && (
-                <button onClick={finish}
-                  style={{ display: "inline-flex", alignItems: "center", gap: 5, padding: "8px 16px", borderRadius: 6, fontSize: 12.5, fontWeight: 600, cursor: "pointer", background: t.gn, color: "#fff", border: "none", fontFamily: "inherit" }}>
-                  Finish Exam
-                </button>
-              )}
+              {reveal && !isChecked && <Btn onClick={check} disabled={answers[cur] === null} variant="check" style={{ background: t.s3, color: t.ac, borderColor: t.br }}>Check answer</Btn>}
+              {isLast && <Btn onClick={() => setConfirm(true)} variant="green">Finish Exam</Btn>}
             </div>
           </div>
         </main>
